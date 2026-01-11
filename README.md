@@ -241,8 +241,29 @@ The system is stable for:
 - local automation
 - controlled engineering workflows
 
-Future work will focus on:
-- packaging (single binary)
-- additional providers
-- improved plan validation
-- optional UI layer
+---
+
+Good catch — that list currently contradicts your stated non-goals and will attract exactly the wrong expectations.
+
+Here’s the corrected, principle-aligned version you should put into README.md.
+
+⸻
+
+## Future work
+
+Future work will focus on incremental, opt-in improvements that preserve the core guarantees of the system:
+- Packaging and distribution (single, offline-friendly binaries)
+- Additional local or OpenAI-compatible providers
+- Improved plan and schema validation
+- Optional editor integrations (e.g. VS Code extension)
+- Better workflow ergonomics and diagnostics
+
+## Explicit non-goals
+
+The following are intentionally out of scope:
+- Autonomous agents
+- Background execution loops
+- Cloud dependencies by default
+- Parallel task execution
+- Self-modifying orchestrator behavior
+- Unapproved or opaque code changes

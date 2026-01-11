@@ -18,13 +18,13 @@ import {
   readTask,
   createExecDir,
   loadPackManifest,
-  loadPrompt,
+  loadPromptFromManifest,
+  hashPromptFile,
   listTasks,
   runFileExists,
   readRunJson,
   RunManifest,
   Plan,
-  Task,
 } from './runStore.js';
 import { validatePlan, validateExecuteResult, loadSchemaForOllama } from './schemas.js';
 import { logCommand, logModelCall } from './audit.js';
@@ -240,6 +240,12 @@ export async function initRun(options: InitOptions): Promise<InitResult> {
   const packName = options.packName || 'core';
   const packManifest = await loadPackManifest(packName);
 
+  // Compute prompt hashes for auditability
+  const plannerPromptFile = packManifest.prompts.planner.file;
+  const executorPromptFile = packManifest.prompts.executor.file;
+  const plannerSha256 = await hashPromptFile(packName, plannerPromptFile);
+  const executorSha256 = await hashPromptFile(packName, executorPromptFile);
+
   // Generate run ID from spec filename
   const slug = options.specPath
     .split('/')
@@ -258,7 +264,7 @@ export async function initRun(options: InitOptions): Promise<InitResult> {
   // Calculate spec hash
   const specHash = await hashFile(join(runDir, 'spec.md'));
 
-  // Create manifest
+  // Create manifest with full pack pinning for reproducibility
   const manifest: RunManifest = {
     run_id: runId,
     created_at: new Date().toISOString(),
@@ -266,6 +272,13 @@ export async function initRun(options: InitOptions): Promise<InitResult> {
     pack: {
       name: packManifest.name,
       version: packManifest.version,
+      path: packName,
+      prompts: {
+        planner: plannerPromptFile,
+        executor: executorPromptFile,
+      },
+      planner_sha256: plannerSha256,
+      executor_sha256: executorSha256,
     },
     endpoints: {
       ollama: options.ollamaEndpoint,
@@ -316,8 +329,8 @@ export async function generatePlan(runId: string): Promise<PlanResult> {
   const spec = await readSpec(runId);
   const specHash = hashString(spec);
 
-  // Load prompts
-  const systemPrompt = await loadPrompt(manifest.pack.name, 'planner.system.txt');
+  // Load prompts using pinned pack info from manifest (ensures reproducibility)
+  const systemPrompt = await loadPromptFromManifest(manifest, 'planner');
 
   // Load simplified schema for Ollama format constraint
   const planSchema = await loadSchemaForOllama('plan.schema.json');
@@ -474,8 +487,8 @@ export async function executeTask(runId: string, taskId: string): Promise<Execut
   // Create execution directory
   await createExecDir(runId, taskId);
 
-  // Load prompts
-  const systemPrompt = await loadPrompt(manifest.pack.name, 'executor.system.txt');
+  // Load prompts using pinned pack info from manifest (ensures reproducibility)
+  const systemPrompt = await loadPromptFromManifest(manifest, 'executor');
 
   // Load simplified schema for Ollama format constraint
   const execSchema = await loadSchemaForOllama('execute-result.schema.json');

@@ -225,6 +225,27 @@ export async function loadPrompt(packName: string, promptFile: string): Promise<
 }
 
 /**
+ * Load a prompt file using the run manifest's pinned pack info
+ * This ensures reproducibility - even if pack prompts change, old runs use their pinned version
+ */
+export async function loadPromptFromManifest(
+  manifest: RunManifest,
+  role: 'planner' | 'executor'
+): Promise<string> {
+  const promptFile = manifest.pack.prompts[role];
+  const promptPath = join(getPacksDir(), manifest.pack.path, promptFile);
+  return readFile(promptPath, 'utf-8');
+}
+
+/**
+ * Hash a prompt file from a pack
+ */
+export async function hashPromptFile(packName: string, promptFile: string): Promise<string> {
+  const content = await loadPrompt(packName, promptFile);
+  return hashString(content);
+}
+
+/**
  * List all runs
  */
 export async function listRuns(): Promise<string[]> {
@@ -254,6 +275,13 @@ export interface RunManifest {
   pack: {
     name: string;
     version: string;
+    path: string;
+    prompts: {
+      planner: string;
+      executor: string;
+    };
+    planner_sha256: string;
+    executor_sha256: string;
   };
   endpoints: {
     ollama: string;
@@ -359,5 +387,7 @@ export default {
   runFileExists,
   loadPackManifest,
   loadPrompt,
+  loadPromptFromManifest,
+  hashPromptFile,
   listRuns,
 };
