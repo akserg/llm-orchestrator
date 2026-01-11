@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "execute-result.schema.json",
+  "title": "ExecuteResult",
+  "description": "Result produced by the Executor role after processing a task",
+  "type": "object",
+  "required": ["task_id", "result", "artifacts"],
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^T\\d{3}$",
+      "description": "ID of the task that was executed"
+    },
+    "result": {
+      "type": "string",
+      "enum": ["success", "partial", "needs_info", "error"],
+      "description": "Outcome of the execution"
+    },
+    "summary": {
+      "type": "string",
+      "description": "Brief summary of what was accomplished"
+    },
+    "details": {
+      "type": "string",
+      "description": "Detailed explanation of the execution"
+    },
+    "artifacts": {
+      "type": "array",
+      "description": "List of artifacts produced",
+      "items": {
+        "type": "object",
+        "required": ["path", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative path of the artifact"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "diff", "markdown", "json", "code"],
+            "description": "Type of artifact"
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of what this artifact contains"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "SHA256 hash of the artifact content (computed after writing)"
+          }
+        }
+      }
+    },
+    "artifact_contents": {
+      "type": "array",
+      "description": "Actual content of artifacts to be written to disk",
+      "items": {
+        "type": "object",
+        "required": ["path", "content"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative path where content should be written"
+          },
+          "content": {
+            "type": "string",
+            "description": "The actual content to write"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": ["utf-8", "base64"],
+            "default": "utf-8",
+            "description": "Encoding of the content"
+          }
+        }
+      }
+    },
+    "needs_info_questions": {
+      "type": "array",
+      "description": "Questions to ask when result is needs_info",
+      "items": {
+        "type": "object",
+        "required": ["question"],
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "The question that needs to be answered"
+          },
+          "context": {
+            "type": "string",
+            "description": "Why this information is needed"
+          }
+        }
+      }
+    },
+    "error_message": {
+      "type": "string",
+      "description": "Error message when result is error"
+    },
+    "notes": {
+      "type": "string",
+      "description": "Additional notes or observations"
+    }
+  }
+}

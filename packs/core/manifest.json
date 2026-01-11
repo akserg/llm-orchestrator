@@ -1,0 +1,28 @@
+{
+  "name": "core",
+  "version": "0.1.0",
+  "description": "Core prompt pack for local-orchestrator MVP",
+  "prompts": {
+    "planner": {
+      "file": "planner.system.txt",
+      "role": "system",
+      "description": "System prompt for the Planner role"
+    },
+    "executor": {
+      "file": "executor.system.txt",
+      "role": "system",
+      "description": "System prompt for the Executor role"
+    }
+  },
+  "generation": {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "max_tokens": 2048,
+    "num_ctx": 8192
+  },
+  "policy": {
+    "offline_only": true,
+    "no_tools": true,
+    "explicit_context_only": true
+  }
+}

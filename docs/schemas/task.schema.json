@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "task.schema.json",
+  "title": "Task",
+  "description": "Individual task extracted from a plan for execution",
+  "type": "object",
+  "required": ["id", "milestone_id", "title", "description", "task_type", "expected_artifacts"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^T\\d{3}$",
+      "description": "Task identifier (e.g., T001, T002)"
+    },
+    "milestone_id": {
+      "type": "string",
+      "pattern": "^M\\d+$",
+      "description": "ID of the milestone this task belongs to"
+    },
+    "title": {
+      "type": "string",
+      "description": "Short title for the task"
+    },
+    "description": {
+      "type": "string",
+      "description": "Detailed description of what needs to be done"
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^T\\d{3}$"
+      },
+      "default": [],
+      "description": "List of task IDs that must be completed before this task"
+    },
+    "expected_artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative path where the artifact will be created"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["patch", "markdown", "text"],
+            "description": "patch = unified diff; markdown/text = supporting notes only"
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of what this artifact contains"
+          }
+        }
+      },
+      "minItems": 1,
+      "description": "List of artifacts this task will produce"
+    },
+    "context_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "List of file paths that should be provided as context"
+    },
+    "instructions": {
+      "type": "string",
+      "description": "Additional specific instructions for the executor"
+    },
+    "task_type": {
+      "type": "string",
+      "enum": ["code", "docs", "design"],
+      "description": "Determines artifact and output rules"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "executed", "approved", "revise", "rejected"],
+      "default": "pending",
+      "description": "Current status of the task"
+    }
+  }
+}
