@@ -1,0 +1,1 @@
+This folder contains the canonical self-dogfooding spec for llm-orchestrator.

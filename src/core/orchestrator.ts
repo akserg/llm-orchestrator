@@ -23,14 +23,23 @@ import {
   listTasks,
   runFileExists,
   readRunJson,
+  getRunsDir,
   RunManifest,
   Plan,
+  Task,
 } from './runStore.js';
 import { validatePlan, validateExecuteResult, loadSchemaForOllama } from './schemas.js';
-import { logCommand, logModelCall } from './audit.js';
-import { isPlanApproved, getTaskStatus } from './approvals.js';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { logCommand, logModelCall, logWarning } from './audit.js';
+import { isPlanApproved, getTaskStatus, readPlanApproval } from './approvals.js';
+import { planToMarkdown } from './render/planToMarkdown.js';
+import { execToMarkdown } from './render/execToMarkdown.js';
+import { patchToMarkdown } from './render/patchToMarkdown.js';
+import { mkdir, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { exec } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execAsync = promisify(exec);
 
 /**
  * Load a context file from approved task artifacts or context allowlist
@@ -188,6 +197,242 @@ function fixDiffContent(content: string): string {
   return fixedLines.join('\n');
 }
 
+/**
+ * Node.js built-in modules (no external dependencies needed)
+ */
+const BUILTIN_MODULES = new Set([
+  'fs', 'path', 'os', 'crypto', 'http', 'https', 'url', 'util', 'stream', 'events',
+  'buffer', 'querystring', 'child_process', 'cluster', 'dgram', 'dns', 'net', 'tls',
+  'zlib', 'readline', 'repl', 'string_decoder', 'timers', 'tty', 'vm', 'worker_threads',
+  'assert', 'console', 'module', 'process', 'punycode', 'v8', 'perf_hooks', 'async_hooks',
+  'inspector', 'trace_events', 'wasi', 'node:fs', 'node:path', 'node:os', 'node:crypto',
+  'node:http', 'node:https', 'node:url', 'node:util', 'node:stream', 'node:events',
+  'node:buffer', 'node:querystring', 'node:child_process', 'node:cluster', 'node:dgram',
+  'node:dns', 'node:net', 'node:tls', 'node:zlib', 'node:readline', 'node:repl',
+  'node:string_decoder', 'node:timers', 'node:tty', 'node:vm', 'node:worker_threads',
+  'node:assert', 'node:console', 'node:module', 'node:process', 'node:punycode',
+  'node:v8', 'node:perf_hooks', 'node:async_hooks', 'node:inspector', 'node:trace_events',
+  'node:wasi'
+]);
+
+/**
+ * Check if a diff modifies package.json dependencies or imports non-builtin modules
+ * Returns true if the diff adds/modifies dependencies or imports external packages
+ */
+function checkDependencyChanges(diffContent: string): boolean {
+  const lines = diffContent.split('\n');
+  let inPackageJson = false;
+  let inDependencies = false;
+  let inDevDependencies = false;
+
+  for (const line of lines) {
+    // Check if we're in package.json file
+    if (line.startsWith('diff --git')) {
+      inPackageJson = line.includes('package.json');
+      inDependencies = false;
+      inDevDependencies = false;
+      continue;
+    }
+
+    if (inPackageJson) {
+      // Check if we're entering dependencies section
+      if (line.match(/^\+.*"dependencies"\s*:/) || line.match(/^[\s+-].*"dependencies"\s*:/)) {
+        inDependencies = true;
+        inDevDependencies = false;
+      } else if (line.match(/^\+.*"devDependencies"\s*:/) || line.match(/^[\s+-].*"devDependencies"\s*:/)) {
+        inDevDependencies = true;
+        inDependencies = false;
+      }
+
+      // Check if we're leaving dependencies section (next top-level key)
+      if ((inDependencies || inDevDependencies) && line.match(/^[\s+-]\s*"[^"]+"\s*:/) && 
+          !line.includes('dependencies')) {
+        inDependencies = false;
+        inDevDependencies = false;
+      }
+
+      // Check if a dependency line is added or modified
+      if ((inDependencies || inDevDependencies) && 
+          (line.startsWith('+') && !line.startsWith('+++')) &&
+          line.match(/^\+\s*"[^"]+"\s*:/)) {
+        return true;
+      }
+    }
+
+    // Check for imports of non-builtin modules (in any file)
+    // Match: import ... from 'module' or import 'module'
+    if (line.startsWith('+') && !line.startsWith('+++')) {
+      const importMatch = line.match(/^\+.*import\s+.*from\s+['"]([^'"]+)['"]/);
+      if (importMatch) {
+        const moduleName = importMatch[1];
+        // Extract base module name (before / or @)
+        const baseModule = moduleName.split('/')[0].split('@')[0];
+        if (!BUILTIN_MODULES.has(baseModule) && !BUILTIN_MODULES.has(moduleName)) {
+          return true;
+        }
+      }
+      // Also check: import 'module'
+      const directImportMatch = line.match(/^\+.*import\s+['"]([^'"]+)['"]/);
+      if (directImportMatch) {
+        const moduleName = directImportMatch[1];
+        const baseModule = moduleName.split('/')[0].split('@')[0];
+        if (!BUILTIN_MODULES.has(baseModule) && !BUILTIN_MODULES.has(moduleName)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Check if a patch applies cleanly using git apply --check
+ * Returns { applies: boolean, error?: string }
+ */
+async function checkPatchApplyability(patchContent: string, repoRoot: string): Promise<{ applies: boolean; error?: string }> {
+  // Use a temp file in the repo root for git apply check
+  const tempPatchPath = join(repoRoot, '.tmp-patch-check.diff');
+  
+  try {
+    // Write patch to temp file
+    await writeFile(tempPatchPath, patchContent, 'utf-8');
+
+    try {
+      // Run git apply --check
+      await execAsync(`git apply --check "${tempPatchPath}"`, {
+        cwd: repoRoot,
+        maxBuffer: 1024 * 1024, // 1MB
+      });
+
+      // If no error, patch applies
+      return { applies: true };
+    } catch (error: unknown) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      // Extract the actual error message from git output
+      const gitError = errorMsg.split('\n').filter((line: string) => 
+        line.includes('error:') || line.includes('patch does not apply')
+      ).join('; ') || errorMsg;
+      
+      return { applies: false, error: gitError };
+    } finally {
+      // Clean up temp file
+      try {
+        await unlink(tempPatchPath);
+      } catch {
+        // Ignore cleanup errors (file might not exist)
+      }
+    }
+  } catch (error) {
+    // If git is not available or file write fails, skip check
+    // Don't fail the task if check can't run
+    return { applies: true };
+  }
+}
+
+/**
+ * Auto-load required context files for CLI/code tasks
+ * Returns list of context files that should be included
+ */
+function getRequiredContextFiles(task: Task): string[] {
+  const required: string[] = [];
+  const taskText = `${task.title} ${task.description} ${task.instructions || ''}`.toLowerCase();
+
+  // Check if this is a CLI command task
+  if (taskText.includes('cli') || taskText.includes('command') || 
+      taskText.includes('src/cli/commands') || taskText.includes('register')) {
+    required.push('src/cli/main.ts');
+    required.push('src/cli/commands/index.ts');
+  }
+
+  // Check if task mentions specific files that should be in context
+  if (taskText.includes('orchestrator.ts') || taskText.includes('orchestrator')) {
+    required.push('src/core/orchestrator.ts');
+  }
+  if (taskText.includes('runstore') || taskText.includes('runStore')) {
+    required.push('src/core/runStore.ts');
+  }
+
+  return required;
+}
+
+/**
+ * Normalize expected_artifacts for code/documentation tasks to be diff-only
+ * Returns the normalized task and information about what was changed
+ */
+function normalizeExpectedArtifacts(task: Task): {
+  task: Task;
+  normalization?: {
+    removed: string[];
+    inserted: boolean;
+  };
+} {
+  // Check if normalization should apply
+  const explicitCodeTask = (task as unknown as { type?: string }).type === 'code';
+  
+  // Heuristic: check if task likely modifies code files
+  const codeKeywords = [
+    'create', 'implement', 'add', 'modify', 'update', 'wire', 'integrate',
+    'src/', '.ts', '.js', 'command', 'function', 'module', 'class'
+  ];
+  const taskText = `${task.title} ${task.description}`.toLowerCase();
+  const isCodeTask = explicitCodeTask || codeKeywords.some(keyword => taskText.includes(keyword));
+  
+  // Heuristic: check if task likely modifies repository docs
+  const docKeywords = [
+    'README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'LICENSE',
+    'update README', 'update docs', 'documentation', 'changelog'
+  ];
+  const isDocTask = docKeywords.some(keyword => taskText.includes(keyword.toLowerCase()));
+
+  if (!isCodeTask && !isDocTask) {
+    // No normalization needed
+    return { task };
+  }
+
+  // Find existing patch.diff artifact
+  const patchDiffArtifact = task.expected_artifacts.find(
+    a => a.path === 'patch.diff' && a.type === 'diff'
+  );
+
+  // Collect non-diff artifacts to remove
+  const nonDiffArtifacts = task.expected_artifacts.filter(
+    (a: { path: string; type: string }) => !(a.path === 'patch.diff' && a.type === 'diff')
+  );
+
+  // If no changes needed, return as-is
+  if (nonDiffArtifacts.length === 0 && patchDiffArtifact) {
+    return { task };
+  }
+
+  // Build normalized artifacts array
+  const normalizedArtifacts: Array<{ path: string; type: string; description?: string }> = patchDiffArtifact
+    ? [patchDiffArtifact]
+    : [{
+        path: 'patch.diff',
+        type: 'diff',
+        description: 'Unified diff modifying repository files',
+      }];
+
+  // Create normalized task
+  const normalizedTask: Task = {
+    ...task,
+    expected_artifacts: normalizedArtifacts,
+  };
+
+  // Build normalization info
+  const removed = nonDiffArtifacts.map(a => a.path);
+  const inserted = !patchDiffArtifact;
+
+  return {
+    task: normalizedTask,
+    normalization: {
+      removed,
+      inserted,
+    },
+  };
+}
+
 export interface InitOptions {
   specPath: string;
   runId?: string;
@@ -335,6 +580,12 @@ export async function generatePlan(runId: string): Promise<PlanResult> {
   // Load simplified schema for Ollama format constraint
   const planSchema = await loadSchemaForOllama('plan.schema.json');
 
+  // Check for previous revision feedback
+  const previousApproval = await readPlanApproval(runId);
+  const revisionFeedback = previousApproval?.status === 'revise' && previousApproval.comment
+    ? `\n\n## Revision Feedback (from previous plan)\n\n${previousApproval.comment}\n\nPlease address this feedback in your new plan.`
+    : '';
+
   // Build user message
   const userMessage = `## Specification
 
@@ -343,7 +594,7 @@ ${spec}
 ## Required Information
 
 - spec_hash: ${specHash}
-- plan_id: Generate a unique plan ID
+- plan_id: Generate a unique plan ID${revisionFeedback}
 
 Generate a plan following the schema. Output ONLY valid JSON.`;
 
@@ -400,10 +651,59 @@ Generate a plan following the schema. Output ONLY valid JSON.`;
     // Save response
     const responseFile = await writeRunJson(runId, 'plan/plan.response.json', plan);
 
-    // Generate task files
+    // Generate task files with normalization and required context files
     for (const task of plan.tasks) {
+      const { task: normalizedTask, normalization } = normalizeExpectedArtifacts(task);
+      
+      // Add required context files to task
+      const requiredContextFiles = getRequiredContextFiles(normalizedTask);
+      const allContextFiles = new Set<string>(normalizedTask.context_files || []);
+      for (const requiredFile of requiredContextFiles) {
+        allContextFiles.add(requiredFile);
+      }
+      
+      // Update task with merged context files
+      const taskWithContext: Task = {
+        ...normalizedTask,
+        context_files: Array.from(allContextFiles),
+      };
+      
+      // Log warning if normalization occurred
+      if (normalization) {
+        const removed = normalization.removed;
+        const inserted = normalization.inserted;
+        
+        if (removed.length > 0 && !inserted) {
+          await logWarning(
+            runId,
+            `normalize_expected_artifacts task=${normalizedTask.id} removed=${removed.join(',')} kept=patch.diff`
+          );
+        } else if (removed.length > 0 && inserted) {
+          await logWarning(
+            runId,
+            `normalize_expected_artifacts task=${normalizedTask.id} removed=${removed.join(',')} inserted=patch.diff`
+          );
+        } else if (inserted) {
+          await logWarning(
+            runId,
+            `normalize_expected_artifacts task=${normalizedTask.id} inserted=patch.diff`
+          );
+        }
+      }
+      
+      // Log if required context files were added
+      if (requiredContextFiles.length > 0) {
+        const addedContext = requiredContextFiles.filter(f => !(normalizedTask.context_files || []).includes(f));
+        if (addedContext.length > 0) {
+          await logWarning(
+            runId,
+            `auto_add_context_files task=${normalizedTask.id} added=${addedContext.join(',')}`
+          );
+        }
+      }
+      
       await writeTask(runId, {
-        ...task,
+        ...taskWithContext,
         status: 'pending',
       });
     }
@@ -419,6 +719,18 @@ Generate a plan following the schema. Output ONLY valid JSON.`;
       requestFile,
       responseFile
     );
+
+    // Generate plan.md
+    try {
+      const planMarkdown = await planToMarkdown(runId, plan, manifest);
+      await writeRunFile(runId, 'plan/plan.md', planMarkdown);
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+      await logCommand(runId, 'plan', {
+        warning: 'Failed to generate plan.md',
+        error: errorMsg,
+      });
+    }
 
     return {
       success: true,
@@ -498,18 +810,23 @@ export async function executeTask(runId: string, taskId: string): Promise<Execut
 
 ${spec}`;
 
-  // Load additional context files if specified in task
+  // Auto-load required context files for CLI/code tasks
+  const requiredContextFiles = getRequiredContextFiles(task);
+  const allContextFiles = new Set<string>(task.context_files || []);
+  for (const requiredFile of requiredContextFiles) {
+    allContextFiles.add(requiredFile);
+  }
+
+  // Load additional context files if specified in task or required
   const loadedContextFiles: string[] = ['spec.md'];
-  if (task.context_files && task.context_files.length > 0) {
-    for (const contextFile of task.context_files) {
-      if (contextFile === 'spec.md') continue; // Already included
-      
-      // Try to load from approved artifacts of completed dependencies
-      const fileContent = await loadContextFile(runId, contextFile, task.dependencies || []);
-      if (fileContent) {
-        context += `\n\n## Context File: ${contextFile}\n\n${fileContent}`;
-        loadedContextFiles.push(contextFile);
-      }
+  for (const contextFile of allContextFiles) {
+    if (contextFile === 'spec.md') continue; // Already included
+    
+    // Try to load from approved artifacts of completed dependencies
+    const fileContent = await loadContextFile(runId, contextFile, task.dependencies || []);
+    if (fileContent) {
+      context += `\n\n## Context File: ${contextFile}\n\n${fileContent}`;
+      loadedContextFiles.push(contextFile);
     }
   }
 
@@ -647,6 +964,43 @@ Execute this task and produce the required artifacts. Output ONLY valid JSON.`;
           }
           
           artifact.content = fixedContent;
+
+          // Dependency guard: reject patches that modify package.json dependencies
+          if (checkDependencyChanges(fixedContent)) {
+            await writeRunFile(runId, `executions/${taskId}/exec.response.raw.txt`, content);
+            return {
+              success: false,
+              error: `Patch modifies package.json dependencies, which violates "no new dependencies" constraint. ` +
+                'Remove any dependency additions from the patch. Use Node.js built-in modules instead.',
+              requestFile,
+              responseFile: `executions/${taskId}/exec.response.raw.txt`,
+            };
+          }
+
+          // Patch applyability check: verify patch applies cleanly
+          const runsDir = getRunsDir();
+          const repoRoot = join(runsDir, '..', '..');
+          const applyCheck = await checkPatchApplyability(fixedContent, repoRoot);
+          
+          if (!applyCheck.applies) {
+            // Mark as needs_info with actionable guidance
+            execResult.result = 'needs_info';
+            if (!execResult.needs_info_questions) {
+              execResult.needs_info_questions = [];
+            }
+            execResult.needs_info_questions.push({
+              question: `Patch does not apply: ${applyCheck.error}`,
+              context: 'The generated patch does not match the current file structure. ' +
+                'Please ensure the patch context lines match the actual files. ' +
+                'Recommended context files to include: src/cli/main.ts, src/cli/commands/index.ts'
+            });
+            
+            // Log the applyability failure
+            await logWarning(
+              runId,
+              `patch_applyability_check task=${taskId} failed: ${applyCheck.error}`
+            );
+          }
         }
       }
     }
@@ -701,6 +1055,35 @@ Execute this task and produce the required artifacts. Output ONLY valid JSON.`;
       requestFile,
       responseFile
     );
+
+    // Generate exec.md
+    try {
+      const execMarkdown = await execToMarkdown(runId, taskId, execResult, manifest, task.title);
+      await writeRunFile(runId, `executions/${taskId}/exec.md`, execMarkdown);
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+      await logCommand(runId, 'run-task', {
+        warning: `Failed to generate exec.md for ${taskId}`,
+        error: errorMsg,
+      });
+    }
+
+    // Generate patch.md if patch.diff exists
+    try {
+      const patchDiffArtifact = execResult.artifact_contents?.find(
+        a => a.path === 'patch.diff' || a.path.endsWith('.diff')
+      );
+      if (patchDiffArtifact) {
+        const patchMarkdown = patchToMarkdown(taskId, patchDiffArtifact.content);
+        await writeRunFile(runId, `executions/${taskId}/artifacts/patch.md`, patchMarkdown);
+      }
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+      await logCommand(runId, 'run-task', {
+        warning: `Failed to generate patch.md for ${taskId}`,
+        error: errorMsg,
+      });
+    }
 
     return {
       success: true,

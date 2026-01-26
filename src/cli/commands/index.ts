@@ -13,3 +13,4 @@ export {
 } from './approveTask.js';
 export { createStatusCommand } from './status.js';
 export { createAddContextCommand, createListContextCommand } from './addContext.js';
+export { createDoctorCommand } from './doctor.js';

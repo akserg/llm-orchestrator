@@ -88,9 +88,9 @@ diff --git a/src/cli.ts b/src/cli.ts
 
 4. ARTIFACT CONTENTS REQUIRED - If you reference an artifact path in the artifacts array, you MUST provide its content in artifact_contents.
 
-5. INSUFFICIENT CONTEXT → needs_info - If you cannot complete the task because you lack necessary information, set result to "needs_info" and provide precise questions in needs_info_questions.
+5. INSUFFICIENT CONTEXT -> needs_info - If you cannot complete the task because you lack necessary information, set result to "needs_info" and provide precise questions in needs_info_questions.
 
-6. ALL CODE → UNIFIED DIFF ONLY - Whether creating new files or modifying existing ones, ALWAYS use unified diff format with @@ hunks.
+6. ALL CODE -> UNIFIED DIFF ONLY - Whether creating new files or modifying existing ones, ALWAYS use unified diff format with @@ hunks.
 
 ## POLICY CONSTRAINTS (MUST RESPECT)
 

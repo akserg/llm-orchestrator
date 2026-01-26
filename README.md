@@ -42,7 +42,7 @@ This tool is built for developers who want control, not autonomy.
 
 ### What this is
 - A local-first LLM orchestration CLI
-- A planning → execution pipeline
+- A planning -> execution pipeline
 - A safe way to generate code changes using LLMs
 - An auditable alternative to "AI agents"
 
@@ -152,6 +152,43 @@ node dist/cli/main.js approve-task --run <run_id> --task T001
 
 ---
 
+## Environment Validation
+
+### Check environment and run configuration
+
+The `doctor` command validates your local environment and optionally checks a specific run configuration:
+
+```bash
+# Check global environment (Ollama reachability, available models)
+node dist/cli/main.js doctor
+
+# Check a specific run (validates manifest, pack files, model availability)
+node dist/cli/main.js doctor --run <run_id>
+```
+
+**Output format:**
+- ✅ Success — Check passed
+- ⚠️ Warning — Check passed but with warnings (e.g., model digest differs)
+- ❌ Failure — Check failed (actionable error message included)
+
+**Exit codes:**
+- `0` — All checks passed or only warnings
+- `1` — At least one failure occurred
+
+**Example output:**
+```
+✅ Ollama reachable: http://127.0.0.1:11434
+✅ Ollama models found: qwen2.5:14b, qwen2.5-coder:14b
+✅ Run manifest found: 2026-01-12_143159_spec
+✅ Pack manifest: packs/core/manifest.json
+✅ Planner prompt: packs/core/planner.system.txt
+✅ Executor prompt: packs/core/executor.system.txt
+✅ Planner model found: qwen2.5:14b
+✅ Executor model found: qwen2.5-coder:14b
+```
+
+---
+
 ## Context Management
 
 ### Add file to allowlist
@@ -171,6 +208,25 @@ node dist/cli/main.js list-context --run <run_id>
 2. Explicit allowlist files
 
 ---
+
+## Markdown Views
+
+The orchestrator automatically generates human-readable Markdown views alongside canonical JSON files:
+
+- **plan.md** — Generated after successful `plan` or `revise-plan` commands
+  - Includes run metadata, plan summary, milestones, and task status table
+- **exec.md** — Generated after successful `run-task` commands
+  - Includes execution metadata, artifacts, normalizations, and next actions
+- **patch.md** — Generated after successful `run-task` commands (if patch.diff exists)
+  - Includes diff statistics and formatted patch content
+
+Markdown files are **derived artifacts**:
+- Read-only and deterministic
+- Generated only after JSON validation
+- Never used as source of truth
+- JSON remains canonical
+
+If markdown generation fails, a warning is logged to `audit.log` and the command continues.
 
 ## Diff Normalization & Auditability
 
@@ -196,7 +252,8 @@ runs/<run_id>/
 ├── plan/
 │   ├── plan.request.json
 │   ├── plan.response.json
-│   └── plan.approval.json
+│   ├── plan.approval.json
+│   └── plan.md                    # Markdown view (generated)
 ├── tasks/
 │   ├── T001.task.json
 │   └── T002.task.json
@@ -204,10 +261,12 @@ runs/<run_id>/
 │   └── T001/
 │       ├── exec.request.json
 │       ├── exec.response.json
+│       ├── exec.md                # Markdown view (generated)
 │       ├── approval.json
 │       └── artifacts/
 │           ├── patch.diff
 │           ├── patch.raw.diff
+│           ├── patch.md           # Markdown view (generated)
 │           └── notes.md
 ├── context/
 │   └── allowlist.json
@@ -234,7 +293,7 @@ Apache-2.0
 
 ## Status
 
-**v0.1** — dogfood-ready
+**v0.1.1** — dogfood-ready
 
 The system is stable for:
 - personal use
@@ -247,7 +306,7 @@ Good catch — that list currently contradicts your stated non-goals and will at
 
 Here’s the corrected, principle-aligned version you should put into README.md.
 
-⸻
+---
 
 ## Future work
 

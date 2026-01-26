@@ -101,9 +101,26 @@ export async function logApproval(
   });
 }
 
+/**
+ * Log a warning message (plain text, not JSON)
+ */
+export async function logWarning(runId: string, message: string): Promise<void> {
+  try {
+    const auditPath = join(getRunDir(runId), 'audit.log');
+    await mkdir(dirname(auditPath), { recursive: true });
+    
+    const timestamp = new Date().toISOString();
+    const line = `${timestamp} WARN ${message}\n`;
+    await appendFile(auditPath, line, 'utf-8');
+  } catch {
+    // Silently continue if logging fails
+  }
+}
+
 export default {
   appendAudit,
   logCommand,
   logModelCall,
   logApproval,
+  logWarning,
 };

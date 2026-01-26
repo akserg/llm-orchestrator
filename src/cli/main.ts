@@ -19,6 +19,7 @@ import {
   createStatusCommand,
   createAddContextCommand,
   createListContextCommand,
+  createDoctorCommand,
 } from './commands/index.js';
 
 const program = new Command();
@@ -41,6 +42,7 @@ program.addCommand(createRejectTaskCommand());
 program.addCommand(createStatusCommand());
 program.addCommand(createAddContextCommand());
 program.addCommand(createListContextCommand());
+program.addCommand(createDoctorCommand());
 
 // Parse arguments
 program.parse();
